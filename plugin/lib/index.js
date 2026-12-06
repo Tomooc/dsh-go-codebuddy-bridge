@@ -143,6 +143,46 @@ function readLogin() {
   return value
 }
 
+// Model catalog: the CLI caches the account's model directory under
+// ~/.codebuddy/local_storage. Enterprise-only and non-chat entries are skipped.
+let catalogCache = { at: 0, value: [] }
+
+function readCatalog() {
+  if (Date.now() - catalogCache.at < 15_000) return catalogCache.value
+  const list = []
+  try {
+    const dir = path.join(CORDIS_DIR, 'local_storage')
+    for (const file of fs.readdirSync(dir)) {
+      if (!file.endsWith('.info')) continue
+      const text = fs.readFileSync(path.join(dir, file), 'utf8')
+      if (!text.includes('"userId"') || !text.includes('"models"')) continue
+      const parsed = JSON.parse(text)
+      const entries = Array.isArray(parsed) ? parsed : [parsed]
+      const account = entries.find((item) => item && item.data && Array.isArray(item.data.models))
+      if (!account) continue
+      const seen = new Set()
+      for (const model of account.data.models) {
+        const id = typeof model?.id === 'string' ? model.id.trim() : ''
+        if (!id || seen.has(id)) continue
+        const labels = Array.isArray(model.labels) ? model.labels : []
+        if (labels.includes('enterprise:selfhost')) continue
+        if (model.supportsToolCall !== true) continue
+        seen.add(id)
+        list.push({
+          id,
+          name: typeof model.name === 'string' && model.name ? model.name : id,
+          context: Number(model.maxInputTokens) || 0
+        })
+      }
+      break
+    }
+  } catch {}
+  // Keep the synthetic default (no --model) first, then the catalog order.
+  list.sort((a, b) => (a.id === 'default' ? -1 : b.id === 'default' ? 1 : 0))
+  catalogCache = { at: Date.now(), value: list }
+  return list
+}
+
 function cliEnv(site) {
   const env = { ...process.env }
   if (site === 'external') delete env.CODEBUDDY_INTERNET_ENVIRONMENT
@@ -360,6 +400,13 @@ export function apply(ctx) {
             {
               type: 'actions',
               items: [
+                { label: en ? 'Fetch models' : '获取模型', action: 'fetch-models' },
+                { label: en ? 'Reset models' : '恢复默认', action: 'default-models' }
+              ]
+            },
+            {
+              type: 'actions',
+              items: [
                 { label: en ? 'Log in' : '登录', action: 'login' },
                 { label: en ? 'Open login' : '打开登录页', action: 'open-login' },
                 { label: en ? 'Install CLI' : '安装 CLI', action: 'install' }
@@ -399,7 +446,7 @@ export function apply(ctx) {
             baseUrl: `http://127.0.0.1:${cfg.port}/v1`,
             cli: version ? `v${version}` : (en ? 'not installed' : '未安装'),
             account: login.loggedIn ? `${login.userId.slice(0, 8)}…` : (en ? 'not logged in' : '未登录'),
-            models: String(cfg.models.length),
+            models: `${cfg.models.length} / ${readCatalog().length}`,
             siteValue: cfg.site === 'external' ? 'external' : 'internal'
           })
         }
@@ -415,6 +462,18 @@ export function apply(ctx) {
         'copy-url': () => {
           const cfg = loadConfig()
           return { copy: `http://127.0.0.1:${cfg.port}/v1`, toast: '地址已复制' }
+        },
+        'fetch-models': (scope, event) => {
+          const list = readCatalog()
+          if (!list.length) return { toast: zh(event) ? '没读到模型目录，先登录并跑一次 CLI' : 'No catalog yet — log in first' }
+          saveConfig({ models: list.map((item) => item.id) })
+          restartBridge()
+          return { toast: `已导入 ${list.length} 个模型，去渠道点「获取模型」`, refresh: true }
+        },
+        'default-models': () => {
+          saveConfig({ models: [...DEFAULT_CONFIG.models] })
+          restartBridge()
+          return { toast: '已恢复默认 4 个模型', refresh: true }
         },
         'open-login': (scope, event) => {
           if (!/^https:\/\//.test(loginUrl)) return { toast: zh(event) ? '先点「登录」拿链接' : 'Tap Log in first' }
