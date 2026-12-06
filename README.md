@@ -19,7 +19,7 @@
 | 工具调用 | 把工具定义放进信封，模型用 `{"text","toolCalls"}` 回复，桥翻译成 OpenAI `tool_calls` |
 | 多轮历史 | 完整 system + 历史 + 工具结果都会带上 |
 | 流式 | 按 OpenAI SSE 返回（整段生成完再分块，不是逐 token） |
-| 页面 | 输入框上方状态条；会话详情「插件」页 / 全部功能里的面板 |
+| 页面 | 会话详情「插件」页 / 全部功能里的面板（不占输入框上方） |
 
 ## 环境要求
 
@@ -41,7 +41,7 @@ sh install.sh
 `install.sh` 会把 `plugin/` 复制到 `${DSH_HOME:-~/.dsh}/dsh-go/plugins/dsh-go-codebuddy-bridge`，
 再执行 `dsh plugin --profile web add <那个目录>`。也可以手动做这两步。
 
-装好后 App 的输入框上方会出现 **CodeBuddy 未运行 / 未登录 / 就绪** 状态条。
+装好后在对话详情页「插件」页签或「全部功能」里打开 **CodeBuddy 桥** 面板；输入框上方不会出现状态条。
 
 ## 使用
 

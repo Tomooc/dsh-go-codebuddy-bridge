@@ -333,22 +333,6 @@ export function apply(ctx) {
   ctx.inject(['dshGo'], (ctx) => {
     const zh = (event) => !String(event?.locale || '').startsWith('en')
 
-    ctx.dshGo.strip('cb-status', (scope, emit, caps) => {
-      const push = async () => {
-        const cfg = loadConfig()
-        const up = await bridgeHealthy(cfg.port)
-        const login = readLogin()
-        const en = String(caps?.locale || '').startsWith('en')
-        emit({
-          text: !up ? (en ? 'CodeBuddy off' : 'CodeBuddy 未运行') : login.loggedIn ? (en ? 'CodeBuddy ready' : 'CodeBuddy 就绪') : (en ? 'CodeBuddy: log in' : 'CodeBuddy 未登录'),
-          tone: up ? 'good' : 'warn'
-        })
-      }
-      push()
-      const timer = setInterval(push, 20_000)
-      return () => clearInterval(timer)
-    })
-
     ctx.dshGo.panel('bridge', {
       view: (scope, caps) => {
         const en = String(caps?.locale || '').startsWith('en')

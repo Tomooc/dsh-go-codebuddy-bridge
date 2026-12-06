@@ -15,18 +15,24 @@
   },
   "dshGo": {
     "v": 1,
-    "title": { "zh": "CodeBuddy 桥", "en": "CodeBuddy Bridge" },
+    "title": {
+      "zh": "CodeBuddy 桥",
+      "en": "CodeBuddy Bridge"
+    },
     "icon": "robot",
     "contributes": {
-      "composer.strip": [
-        { "id": "cb-status", "icon": "robot", "panel": "bridge" }
-      ],
       "panels": [
         {
           "id": "bridge",
-          "title": { "zh": "CodeBuddy 桥", "en": "CodeBuddy Bridge" },
+          "title": {
+            "zh": "CodeBuddy 桥",
+            "en": "CodeBuddy Bridge"
+          },
           "icon": "robot",
-          "placement": ["session.tab", "features"]
+          "placement": [
+            "session.tab",
+            "features"
+          ]
         }
       ]
     }
