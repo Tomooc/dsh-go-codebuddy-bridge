@@ -1,0 +1,4 @@
+# id: any unique id; name: must equal "name" in package.json.
+- insert:
+    - id: codebuddy-bridge
+      name: dsh-go-codebuddy-bridge

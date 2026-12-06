@@ -1,0 +1,34 @@
+{
+  "name": "dsh-go-codebuddy-bridge",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "main": "lib/index.js",
+  "description": "dsh-go 插件：把 CodeBuddy CLI 变成手机上的 OpenAI 兼容模型渠道",
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml"
+    }
+  },
+  "engines": {
+    "dsh": ">=0.2.1-rc.2 <0.3.0-0"
+  },
+  "dshGo": {
+    "v": 1,
+    "title": { "zh": "CodeBuddy 桥", "en": "CodeBuddy Bridge" },
+    "icon": "robot",
+    "contributes": {
+      "composer.strip": [
+        { "id": "cb-status", "icon": "robot", "panel": "bridge" }
+      ],
+      "panels": [
+        {
+          "id": "bridge",
+          "title": { "zh": "CodeBuddy 桥", "en": "CodeBuddy Bridge" },
+          "icon": "robot",
+          "placement": ["session.tab", "features"]
+        }
+      ]
+    }
+  }
+}
