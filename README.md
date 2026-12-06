@@ -66,6 +66,8 @@ sh install.sh
 **为什么默认只有 4 个模型？**
 默认列表是 `default`（CLI 默认模型）、`deepseek-v4.1-flash`、`glm-5.3`、`kimi-k3`；
 点面板的 **获取模型** 会按你账号的目录导入（这台机器上是 27 个），**恢复默认** 可以回到 4 个。
+
+注意：面板更新的是「桥对外提供的模型」；DSH 渠道里保存的那份列表是另一处，需要在渠道详情点「获取模型」（App 里添加的渠道）或重启引擎后才同步。
 可用模型取决于你的账号：免费账号可能提示 `not allowed for user type`，付费/企业账号能用的更多。
 要改列表：编辑 `~/.dsh/dsh-go/codebuddy-bridge/config.json` 的 `models`，然后点面板的「重启桥」。
 
