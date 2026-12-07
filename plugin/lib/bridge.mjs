@@ -73,7 +73,39 @@ function findCli() {
 }
 const CLI = findCli()
 
-function textOf(content) {
+const MAX_IMAGES = 6
+const MAX_IMAGE_CHARS = 8 * 1024 * 1024
+
+function dataUriOf(part) {
+  if (typeof part?.image_url === 'string') return part.image_url
+  if (typeof part?.image_url?.url === 'string') return part.image_url.url
+  if (typeof part?.url === 'string') return part.url
+  if (part?.source?.type === 'base64' && part.source.data) {
+    return `data:${part.source.media_type || 'image/png'};base64,${part.source.data}`
+  }
+  if (typeof part?.data === 'string' && part?.media_type) {
+    return `data:${part.media_type};base64,${part.data}`
+  }
+  return ''
+}
+
+function inImage(part, bag) {
+  if (!bag || bag.images.length >= MAX_IMAGES) return ''
+  const uri = dataUriOf(part)
+  if (!uri.startsWith('data:')) return ''
+  const at = uri.indexOf(';base64,')
+  if (at < 0) return ''
+  const mediaType = uri.slice(5, at) || 'image/png'
+  const data = uri.slice(at + 8)
+  if (!data || data.length > MAX_IMAGE_CHARS) return ''
+  const key = `${mediaType}:${data.length}:${data.slice(0, 64)}`
+  if (bag.seen.has(key)) return ''
+  bag.seen.add(key)
+  bag.images.push({ mediaType, data })
+  return `[图片#${bag.images.length}]`
+}
+
+function textOf(content, bag) {
   if (content == null) return ''
   if (typeof content === 'string') return content
   if (Array.isArray(content)) {
@@ -81,8 +113,10 @@ function textOf(content) {
       if (typeof part === 'string') return part
       if (!part || typeof part !== 'object') return ''
       if (part.type === 'text' || part.type === 'input_text' || part.type === 'output_text') return part.text || ''
-      if (part.type === 'image_url' || part.type === 'input_image') return '[图片已省略]'
-      if (part.type === 'tool_result') return textOf(part.content)
+      if (part.type === 'image_url' || part.type === 'input_image' || part.type === 'image') {
+        return inImage(part, bag) || '[图片已省略]'
+      }
+      if (part.type === 'tool_result') return textOf(part.content, bag)
       return part.text || ''
     }).join('')
   }
@@ -110,13 +144,13 @@ function mapTools(tools) {
   }).filter((tool) => tool.name)
 }
 
-function mapMessages(messages) {
+function mapMessages(messages, bag) {
   const out = []
   let system = ''
   for (const message of Array.isArray(messages) ? messages : []) {
     const role = String(message?.role || 'user')
     if (role === 'system' || role === 'developer') {
-      system += (system ? '\n\n' : '') + textOf(message.content)
+      system += (system ? '\n\n' : '') + textOf(message.content, bag)
       continue
     }
     if (role === 'tool') {
@@ -124,13 +158,13 @@ function mapMessages(messages) {
         role: 'tool',
         toolName: String(message.name || message.toolName || ''),
         toolCallId: String(message.tool_call_id || message.toolCallId || ''),
-        content: textOf(message.content),
+        content: textOf(message.content, bag),
         isError: message.is_error === true || message.isError === true
       })
       continue
     }
     if (role === 'assistant') {
-      const item = { role: 'assistant', content: textOf(message.content) }
+      const item = { role: 'assistant', content: textOf(message.content, bag) }
       const calls = message.tool_calls || message.toolCalls
       if (Array.isArray(calls) && calls.length) {
         item.toolCalls = calls.map((call) => ({
@@ -141,21 +175,25 @@ function mapMessages(messages) {
       out.push(item)
       continue
     }
-    out.push({ role: 'user', content: textOf(message.content) })
+    out.push({ role: 'user', content: textOf(message.content, bag) })
   }
   return { system, messages: out }
 }
 
-function buildPrompt({ system, messages, tools }) {
+function buildPrompt({ system, messages, tools, imageCount = 0 }) {
   const envelope = { system: system || null, tools, messages }
   const body = JSON.stringify(envelope)
   if (tools.length) {
+    const imageNote = imageCount > 0
+      ? `对话里的图片按 [图片#1]…[图片#${imageCount}] 标出，图片内容已随本次请求附上，顺序一致。`
+      : ''
     return [
       '你在 DSH 里充当模型接口，不是编码助手。下面这个 JSON 包含系统提示、可用工具和完整对话。',
       '请接着最新的 user 消息继续，并且只输出一个 JSON 对象：',
       '{"text":"给用户的回复，可以为空","toolCalls":[{"name":"工具名","arguments":{}}]}',
       '不需要工具时 toolCalls 返回 []。name 必须精确等于 tools 里的 name，arguments 必须符合该工具的 parameters。',
       '只输出这个 JSON 本身：不要 Markdown 代码块、解释或任何其它文字。历史里的工具结果是已经执行过的观察，不要重复执行。',
+      ...(imageNote ? [imageNote] : []),
       '不要输出 <|DSML|>、<invoke>、<function_calls> 这类工具调用标记；工具只能写在 JSON 的 toolCalls 里。',
       '',
       body
@@ -177,7 +215,7 @@ function cliEnv() {
   return env
 }
 
-function runCli(prompt, { model, effort, timeoutMs = TIMEOUT_MS } = {}) {
+function runCli(prompt, { model, effort, timeoutMs = TIMEOUT_MS, images = [] } = {}) {
   return new Promise((resolve, reject) => {
     const args = [
       '--print',
@@ -191,6 +229,24 @@ function runCli(prompt, { model, effort, timeoutMs = TIMEOUT_MS } = {}) {
     ]
     if (model && model !== 'default' && model !== 'auto') args.push('--model', model)
     if (effort) args.push('--effort', effort)
+
+    let input = prompt
+    if (images.length) {
+      args.push('--input-format', 'stream-json')
+      input = JSON.stringify({
+        type: 'user',
+        message: {
+          role: 'user',
+          content: [
+            { type: 'text', text: prompt },
+            ...images.map((image) => ({
+              type: 'image',
+              source: { type: 'base64', media_type: image.mediaType, data: image.data }
+            }))
+          ]
+        }
+      }) + '\n'
+    }
 
     const child = spawn(CLI, args, { env: cliEnv(), stdio: ['pipe', 'pipe', 'pipe'] })
     let stdout = ''
@@ -221,7 +277,7 @@ function runCli(prompt, { model, effort, timeoutMs = TIMEOUT_MS } = {}) {
     })
 
     child.stdin.on('error', () => {})
-    child.stdin.end(prompt)
+    child.stdin.end(input)
   })
 }
 
@@ -436,7 +492,8 @@ function errorResponse(res, status, message, type = 'upstream_error') {
 }
 
 async function handleChat(req, res, body) {
-  const { system, messages } = mapMessages(body.messages)
+  const bag = { images: [], seen: new Set() }
+  const { system, messages } = mapMessages(body.messages, bag)
   const tools = mapTools(body.tools)
   let model = String(body.model || '')
   if (!model || !/^[\w.:-]+$/.test(model)) model = 'default'
@@ -456,8 +513,8 @@ async function handleChat(req, res, body) {
         calls: []
       }
     } else {
-      const prompt = buildPrompt({ system, messages, tools })
-      const { raw } = await enqueue(() => runCli(prompt, { model, effort }))
+      const prompt = buildPrompt({ system, messages, tools, imageCount: bag.images.length })
+      const { raw } = await enqueue(() => runCli(prompt, { model, effort, images: bag.images }))
       const { value, usage } = extractResult(raw)
       result = parseResponse(value, tools)
       if (!result.text.trim() && !result.calls.length) result.text = '（模型返回了空回复）'
