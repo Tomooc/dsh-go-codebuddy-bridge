@@ -196,7 +196,9 @@ function buildPrompt({ system, messages, tools, imageCount = 0 }) {
       ...(imageNote ? [imageNote] : []),
       '不要输出 <|DSML|>、<invoke>、<function_calls> 这类工具调用标记；工具只能写在 JSON 的 toolCalls 里。',
       '',
-      body
+      body,
+      '',
+      '再次确认：只输出 {"text":"...","toolCalls":[...]} 这一个 JSON 对象，不要任何 DSML/XML 标记。'
     ].join('\n')
   }
   return [
@@ -315,29 +317,37 @@ function extractResult(raw) {
 
 // 有些模型会无视 JSON 协议，直接吐它自己的工具调用标记（DSML / XML）。
 // 这里把它们翻译成 toolCalls，避免整段标记被当成正文显示出来。
+// 模型偶尔无视 JSON 协议，直接吐 DSML/XML 工具标记；这里做兜底翻译。
+// 见过 <｜DSML｜>、<｜｜DSML｜｜>、< | DSML | >，以及没闭合/被截断的写法。
+const MARKUP_MARK = '(?:\\s*(?:｜|\\|)+\\s*DSML\\s*(?:｜|\\|)+\\s*)?'
+const MARKUP_TEST = /(?:｜|\|)\s*DSML|<\s*\/?\s*(?:invoke|function_calls|tool_calls)\b/i
+
+function hasNativeMarkup(text) {
+  return MARKUP_TEST.test(String(text || ''))
+}
+
+function normalizeArgs(value, isString) {
+  if (isString === 'true') return String(value || '').trim()
+  let text = String(value || '').trim()
+  for (let i = 0; i < 3; i += 1) {
+    try { return JSON.parse(text) } catch {}
+    if (text.endsWith('}')) text = text.slice(0, -1).trimEnd()
+    else break
+  }
+  return text
+}
+
+function stripMarkup(text) {
+  const re = new RegExp(`<${MARKUP_MARK}(?:calls|invoke)[\\s\\S]*?(?:<\\/${MARKUP_MARK}(?:calls|invoke)>|$)`, 'gi')
+  return text.replace(re, '').trim()
+}
+
 function extractNativeCalls(text, tools) {
-  // 模型可能会用 1~2 个竖线包裹 DSML（<｜DSML｜>、<｜｜DSML｜｜>，也见过 ASCII <|DSML|>），
-  // 偶尔带空格，所以这里统一用“一个或多个竖线 + 可选空格”来匹配。
-  const bar = '(?:｜|\\|)+'
-  const mark = `\\s*${bar}\\s*DSML\\s*${bar}`
-  const open = `(?:${mark}\\s*)?`
+  if (!hasNativeMarkup(text)) return { text, calls: [] }
   const calls = []
-  const invoke = new RegExp(`<${open}invoke\\s+name="([^"]+)"[^>]*>([\\s\\S]*?)<\\/${open}invoke>`, 'gi')
-  let match
-  while ((match = invoke.exec(text))) {
-    const name = match[1].trim()
-    const args = {}
-    const param = new RegExp(`<${open}parameter\\s+name="([^"]+)"(?:\\s+string="(true|false)")?[^>]*>([\\s\\S]*?)<\\/${open}parameter>`, 'gi')
-    let p
-    while ((p = param.exec(match[2]))) {
-      const raw = p[3].trim()
-      if (p[2] === 'true') args[p[1]] = raw
-      else {
-        try { args[p[1]] = JSON.parse(raw) } catch { args[p[1]] = raw }
-      }
-    }
-    if (!name) continue
-    if (tools.length && !tools.some((tool) => tool.name === name)) continue
+  const allowed = (name) => !tools.length || tools.some((tool) => tool.name === name)
+  const push = (name, args) => {
+    if (!name || !allowed(name)) return
     const keys = Object.keys(args)
     const unwrapped = keys.length === 1 && keys[0] === 'arguments'
       && args.arguments && typeof args.arguments === 'object' && !Array.isArray(args.arguments)
@@ -345,12 +355,32 @@ function extractNativeCalls(text, tools) {
       : args
     calls.push({ name, arguments: unwrapped })
   }
-  if (!calls.length) return { text, calls: [] }
-  const stripped = text
-    .replace(new RegExp(`<${open}calls>[\\s\\S]*?<\\/${open}calls>`, 'gi'), '')
-    .replace(new RegExp(`<${open}invoke[\\s\\S]*?<\\/${open}invoke>`, 'gi'), '')
-    .trim()
-  return { text: stripped, calls }
+
+  // 1) 完整块
+  const closedInvoke = new RegExp(`<${MARKUP_MARK}invoke\\s+name="([^"]+)"[^>]*>([\\s\\S]*?)<\\/${MARKUP_MARK}invoke>`, 'gi')
+  let match
+  while ((match = closedInvoke.exec(text))) {
+    const args = {}
+    const closedParam = new RegExp(`<${MARKUP_MARK}parameter\\s+name="([^"]+)"\\s*(?:string="(true|false)")?\\s*[>:]?\\s*([\\s\\S]*?)<\\/${MARKUP_MARK}parameter>`, 'gi')
+    let param
+    while ((param = closedParam.exec(match[2]))) args[param[1]] = normalizeArgs(param[3], param[2])
+    push(match[1].trim(), args)
+  }
+  if (calls.length) return { text: stripMarkup(text), calls }
+
+  // 2) 没闭合或被截断的块
+  const openInvoke = new RegExp(`<${MARKUP_MARK}invoke\\s+name="([^"]+)"`, 'gi')
+  const heads = []
+  while ((match = openInvoke.exec(text))) heads.push({ name: match[1].trim(), end: openInvoke.lastIndex })
+  for (let i = 0; i < heads.length; i += 1) {
+    const body = text.slice(heads[i].end, i + 1 < heads.length ? heads[i + 1].end : text.length)
+    const args = {}
+    const looseParam = new RegExp(`<${MARKUP_MARK}parameter\\s+name="([^"]+)"\\s*(?:string="(true|false)")?\\s*[>:]?\\s*([\\s\\S]*?)(?=<${MARKUP_MARK}(?:parameter|invoke|calls)|$)`, 'gi')
+    let param
+    while ((param = looseParam.exec(body))) args[param[1]] = normalizeArgs(param[3], param[2])
+    push(heads[i].name, args)
+  }
+  return { text: stripMarkup(text), calls }
 }
 
 function parseResponse(value, tools) {
@@ -521,10 +551,18 @@ async function handleChat(req, res, body) {
       }
     } else {
       const prompt = buildPrompt({ system, messages, tools, imageCount: bag.images.length })
-      const { raw } = await enqueue(() => runCli(prompt, { model, effort, images: bag.images }))
-      const { value, usage } = extractResult(raw)
-      result = parseResponse(value, tools)
-      if (!result.text.trim() && !result.calls.length) result.text = '（模型返回了空回复）'
+      const runOnce = async (suffix = '') => {
+        const { raw } = await enqueue(() => runCli(prompt + suffix, { model, effort, images: bag.images }))
+        const { value } = extractResult(raw)
+        return { parsed: parseResponse(value, tools), rawText: typeof value === 'string' ? value : JSON.stringify(value) }
+      }
+      let attempt = await runOnce()
+      if (!attempt.parsed.calls.length && hasNativeMarkup(attempt.rawText)) {
+        log('retry: reply contained native tool markup')
+        attempt = await runOnce(RETRY_NOTE)
+      }
+      result = attempt.parsed
+      if (!result.text.trim() && !result.calls.length) result.text = '（模型这次没有返回可用内容，重发一次通常就好了）'
     }
   } catch (error) {
     log(`ERR model=${model} ${error?.code || ''} ${error?.message || error}`)
