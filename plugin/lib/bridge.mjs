@@ -338,8 +338,9 @@ function normalizeArgs(value, isString) {
 }
 
 function stripMarkup(text) {
-  const re = new RegExp(`<${MARKUP_MARK}(?:calls|invoke)[\\s\\S]*?(?:<\\/${MARKUP_MARK}(?:calls|invoke)>|$)`, 'gi')
-  return text.replace(re, '').trim()
+  const blocks = new RegExp(`<${MARKUP_MARK}(?:calls|invoke)[\\s\\S]*?(?:<\\/${MARKUP_MARK}(?:calls|invoke)>|$)`, 'gi')
+  const tags = new RegExp(`<\\/?${MARKUP_MARK}(?:calls|invoke|parameter)>`, 'gi')
+  return String(text || '').replace(blocks, '').replace(tags, '').trim()
 }
 
 function extractNativeCalls(text, tools) {
@@ -562,6 +563,7 @@ async function handleChat(req, res, body) {
         attempt = await runOnce(RETRY_NOTE)
       }
       result = attempt.parsed
+      if (hasNativeMarkup(result.text)) result.text = stripMarkup(result.text)
       if (!result.text.trim() && !result.calls.length) result.text = '（模型这次没有返回可用内容，重发一次通常就好了）'
     }
   } catch (error) {
