@@ -156,6 +156,7 @@ function buildPrompt({ system, messages, tools }) {
       '{"text":"给用户的回复，可以为空","toolCalls":[{"name":"工具名","arguments":{}}]}',
       '不需要工具时 toolCalls 返回 []。name 必须精确等于 tools 里的 name，arguments 必须符合该工具的 parameters。',
       '只输出这个 JSON 本身：不要 Markdown 代码块、解释或任何其它文字。历史里的工具结果是已经执行过的观察，不要重复执行。',
+      '不要输出 <|DSML|>、<invoke>、<function_calls> 这类工具调用标记；工具只能写在 JSON 的 toolCalls 里。',
       '',
       body
     ].join('\n')
@@ -256,6 +257,42 @@ function extractResult(raw) {
   return { value, usage }
 }
 
+// 有些模型会无视 JSON 协议，直接吐它自己的工具调用标记（DSML / XML）。
+// 这里把它们翻译成 toolCalls，避免整段标记被当成正文显示出来。
+function extractNativeCalls(text, tools) {
+  const calls = []
+  const invoke = /<(?:(?:｜|\|)DSML(?:｜|\|)\s*)?invoke\s+name="([^"]+)"[^>]*>([\s\S]*?)<\/(?:(?:｜|\|)DSML(?:｜|\|)\s*)?invoke>/g
+  let match
+  while ((match = invoke.exec(text))) {
+    const name = match[1].trim()
+    const args = {}
+    const param = /<(?:(?:｜|\|)DSML(?:｜|\|)\s*)?parameter\s+name="([^"]+)"(?:\s+string="(true|false)")?[^>]*>([\s\S]*?)<\/(?:(?:｜|\|)DSML(?:｜|\|)\s*)?parameter>/g
+    let p
+    while ((p = param.exec(match[2]))) {
+      const raw = p[3].trim()
+      if (p[2] === 'true') args[p[1]] = raw
+      else {
+        try { args[p[1]] = JSON.parse(raw) } catch { args[p[1]] = raw }
+      }
+    }
+    if (!name) continue
+    if (tools.length && !tools.some((tool) => tool.name === name)) continue
+    // 有的模型把参数整体包在名为 arguments 的参数里，拆一层
+    const keys = Object.keys(args)
+    const unwrapped = keys.length === 1 && keys[0] === 'arguments'
+      && args.arguments && typeof args.arguments === 'object' && !Array.isArray(args.arguments)
+      ? args.arguments
+      : args
+    calls.push({ name, arguments: unwrapped })
+  }
+  if (!calls.length) return { text, calls: [] }
+  const stripped = text
+    .replace(/<(?:(?:｜|\|)DSML(?:｜|\|)\s*)?calls>[\s\S]*?<\/(?:(?:｜|\|)DSML(?:｜|\|)\s*)?calls>/g, '')
+    .replace(/<(?:(?:｜|\|)DSML(?:｜|\|)\s*)?invoke[\s\S]*?<\/(?:(?:｜|\|)DSML(?:｜|\|)\s*)?invoke>/g, '')
+    .trim()
+  return { text: stripped, calls }
+}
+
 function parseResponse(value, tools) {
   if (value && typeof value === 'object' && !Array.isArray(value)) return fromEnvelope(value, tools)
   if (Array.isArray(value) && value.length === 1 && value[0] && typeof value[0] === 'object') {
@@ -272,7 +309,12 @@ function parseResponse(value, tools) {
       return fromEnvelope(obj, tools)
     }
   } catch {}
-  return { text: raw, calls: [] }
+  const native = extractNativeCalls(raw, tools)
+  if (native.calls.length) return native
+  const cleaned = raw
+    .replace(/<(?:(?:｜|\|)DSML(?:｜|\|)\s*)?(?:calls|invoke)[\s\S]*?<\/(?:(?:｜|\|)DSML(?:｜|\|)\s*)?(?:calls|invoke)>/g, '')
+    .trim()
+  return { text: cleaned === raw ? raw : cleaned, calls: [] }
 }
 
 function fromEnvelope(doc, tools) {
@@ -286,6 +328,10 @@ function fromEnvelope(doc, tools) {
     const name = String(call.name || '')
     if (!name || !allowed.has(name)) continue
     calls.push({ name, arguments: parseArgs(call.arguments) })
+  }
+  if (!calls.length && text) {
+    const native = extractNativeCalls(text, tools)
+    if (native.calls.length) return native
   }
   return { text, calls }
 }
