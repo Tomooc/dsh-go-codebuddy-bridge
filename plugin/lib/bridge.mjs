@@ -316,13 +316,18 @@ function extractResult(raw) {
 // 有些模型会无视 JSON 协议，直接吐它自己的工具调用标记（DSML / XML）。
 // 这里把它们翻译成 toolCalls，避免整段标记被当成正文显示出来。
 function extractNativeCalls(text, tools) {
+  // 模型可能会用 1~2 个竖线包裹 DSML（<｜DSML｜>、<｜｜DSML｜｜>，也见过 ASCII <|DSML|>），
+  // 偶尔带空格，所以这里统一用“一个或多个竖线 + 可选空格”来匹配。
+  const bar = '(?:｜|\\|)+'
+  const mark = `\\s*${bar}\\s*DSML\\s*${bar}`
+  const open = `(?:${mark}\\s*)?`
   const calls = []
-  const invoke = /<(?:(?:｜|\|)DSML(?:｜|\|)\s*)?invoke\s+name="([^"]+)"[^>]*>([\s\S]*?)<\/(?:(?:｜|\|)DSML(?:｜|\|)\s*)?invoke>/g
+  const invoke = new RegExp(`<${open}invoke\\s+name="([^"]+)"[^>]*>([\\s\\S]*?)<\\/${open}invoke>`, 'gi')
   let match
   while ((match = invoke.exec(text))) {
     const name = match[1].trim()
     const args = {}
-    const param = /<(?:(?:｜|\|)DSML(?:｜|\|)\s*)?parameter\s+name="([^"]+)"(?:\s+string="(true|false)")?[^>]*>([\s\S]*?)<\/(?:(?:｜|\|)DSML(?:｜|\|)\s*)?parameter>/g
+    const param = new RegExp(`<${open}parameter\\s+name="([^"]+)"(?:\\s+string="(true|false)")?[^>]*>([\\s\\S]*?)<\\/${open}parameter>`, 'gi')
     let p
     while ((p = param.exec(match[2]))) {
       const raw = p[3].trim()
@@ -333,7 +338,6 @@ function extractNativeCalls(text, tools) {
     }
     if (!name) continue
     if (tools.length && !tools.some((tool) => tool.name === name)) continue
-    // 有的模型把参数整体包在名为 arguments 的参数里，拆一层
     const keys = Object.keys(args)
     const unwrapped = keys.length === 1 && keys[0] === 'arguments'
       && args.arguments && typeof args.arguments === 'object' && !Array.isArray(args.arguments)
@@ -343,8 +347,8 @@ function extractNativeCalls(text, tools) {
   }
   if (!calls.length) return { text, calls: [] }
   const stripped = text
-    .replace(/<(?:(?:｜|\|)DSML(?:｜|\|)\s*)?calls>[\s\S]*?<\/(?:(?:｜|\|)DSML(?:｜|\|)\s*)?calls>/g, '')
-    .replace(/<(?:(?:｜|\|)DSML(?:｜|\|)\s*)?invoke[\s\S]*?<\/(?:(?:｜|\|)DSML(?:｜|\|)\s*)?invoke>/g, '')
+    .replace(new RegExp(`<${open}calls>[\\s\\S]*?<\\/${open}calls>`, 'gi'), '')
+    .replace(new RegExp(`<${open}invoke[\\s\\S]*?<\\/${open}invoke>`, 'gi'), '')
     .trim()
   return { text: stripped, calls }
 }
@@ -367,8 +371,11 @@ function parseResponse(value, tools) {
   } catch {}
   const native = extractNativeCalls(raw, tools)
   if (native.calls.length) return native
+  const bar = '(?:｜|\\|)+'
+  const mark = `\\s*${bar}\\s*DSML\\s*${bar}`
+  const open = `(?:${mark}\\s*)?`
   const cleaned = raw
-    .replace(/<(?:(?:｜|\|)DSML(?:｜|\|)\s*)?(?:calls|invoke)[\s\S]*?<\/(?:(?:｜|\|)DSML(?:｜|\|)\s*)?(?:calls|invoke)>/g, '')
+    .replace(new RegExp(`<${open}(?:calls|invoke)[\\s\\S]*?<\\/${open}(?:calls|invoke)>`, 'gi'), '')
     .trim()
   return { text: cleaned === raw ? raw : cleaned, calls: [] }
 }
