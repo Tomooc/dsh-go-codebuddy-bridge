@@ -617,7 +617,7 @@ async function handleChat(req, res, body) {
     return errorResponse(res, status, message)
   }
 
-  log(`OK model=${model} msgs=${messages.length} tools=${tools.length} text=${result.text.length} calls=${result.calls.length} ${Date.now() - startedAt}ms`)
+  log(`OK model=${model} effort=${effort || '-'} msgs=${messages.length} tools=${tools.length} text=${result.text.length} calls=${result.calls.length} ${Date.now() - startedAt}ms`)
   const payload = { model, text: result.text, calls: result.calls }
   if (wantsStream) streamResponse(res, payload)
   else json(res, 200, makeCompletion(payload))
