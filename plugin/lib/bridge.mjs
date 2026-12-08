@@ -384,6 +384,41 @@ function extractNativeCalls(text, tools) {
   return { text: stripMarkup(text), calls }
 }
 
+function looksLikeEnvelope(text) {
+  return /^\s*\{/.test(text) && text.includes('"toolCalls"')
+}
+
+// 模型偶尔会给出一份少一个括号的 JSON 信封；逐一尝试插入/删除一个字符来救回来。
+function repairEnvelope(raw) {
+  const accept = (candidate) => {
+    try {
+      const value = JSON.parse(candidate)
+      if (value && typeof value === 'object' && !Array.isArray(value)
+        && ('text' in value || 'toolCalls' in value)) return value
+    } catch {}
+    return null
+  }
+  const direct = accept(raw)
+  if (direct) return direct
+  if (raw.length > 200_000) return null
+  for (let i = raw.length; i >= 0; i -= 1) {
+    const hit = accept(raw.slice(0, i) + '}' + raw.slice(i))
+    if (hit) return hit
+  }
+  for (let i = 0; i < raw.length; i += 1) {
+    const ch = raw[i]
+    if (ch !== '}' && ch !== ']' && ch !== ',') continue
+    const hit = accept(raw.slice(0, i) + raw.slice(i + 1))
+    if (hit) return hit
+  }
+  for (let i = 0; i < raw.length; i += 1) {
+    if (raw[i] !== ']') continue
+    const hit = accept(raw.slice(0, i) + '}' + raw.slice(i))
+    if (hit) return hit
+  }
+  return null
+}
+
 function parseResponse(value, tools) {
   if (value && typeof value === 'object' && !Array.isArray(value)) return fromEnvelope(value, tools)
   if (Array.isArray(value) && value.length === 1 && value[0] && typeof value[0] === 'object') {
@@ -399,7 +434,12 @@ function parseResponse(value, tools) {
     if (obj && typeof obj === 'object' && ('text' in obj || 'toolCalls' in obj)) {
       return fromEnvelope(obj, tools)
     }
-  } catch {}
+  } catch {
+    if (looksLikeEnvelope(body)) {
+      const repaired = repairEnvelope(body)
+      if (repaired) return fromEnvelope(repaired, tools)
+    }
+  }
   const native = extractNativeCalls(raw, tools)
   if (native.calls.length) return native
   const bar = '(?:｜|\\|)+'
@@ -558,7 +598,8 @@ async function handleChat(req, res, body) {
         return { parsed: parseResponse(value, tools), rawText: typeof value === 'string' ? value : JSON.stringify(value) }
       }
       let attempt = await runOnce()
-      if (!attempt.parsed.calls.length && hasNativeMarkup(attempt.rawText)) {
+      if (!attempt.parsed.calls.length
+        && (hasNativeMarkup(attempt.rawText) || looksLikeEnvelope(attempt.rawText))) {
         log('retry: reply contained native tool markup')
         attempt = await runOnce(RETRY_NOTE)
       }
