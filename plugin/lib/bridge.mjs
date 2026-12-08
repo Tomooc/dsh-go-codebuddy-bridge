@@ -40,6 +40,8 @@ const DEFAULT_MODELS = [
 const MODELS = (process.env.CB_MODELS || DEFAULT_MODELS.join(','))
   .split(',').map((s) => s.trim()).filter(Boolean)
 
+const RETRY_NOTE = '\n\n注意：你上一轮输出的是工具调用标记文本或坏掉的 JSON，不是合法回复。现在只输出一个 JSON 对象：{"text":"给用户的回复","toolCalls":[{"name":"工具名","arguments":{}}]}。不要输出 <|DSML|>、<invoke> 或任何 XML/代码块。'
+
 const SEND_HEADERS = {
   'Content-Type': 'application/json; charset=utf-8',
   'Cache-Control': 'no-store',
