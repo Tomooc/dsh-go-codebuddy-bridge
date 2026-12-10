@@ -41,6 +41,7 @@ const MODELS = (process.env.CB_MODELS || DEFAULT_MODELS.join(','))
   .split(',').map((s) => s.trim()).filter(Boolean)
 
 const RETRY_NOTE = '\n\n注意：你上一轮输出的是工具调用标记文本或坏掉的 JSON，不是合法回复。现在只输出一个 JSON 对象：{"text":"给用户的回复","toolCalls":[{"name":"工具名","arguments":{}}]}。不要输出 <|DSML|>、<invoke> 或任何 XML/代码块。'
+const CONTINUE_NOTE = '\n\n注意：你上一轮只写了计划、没有调用任何工具，DSH 已经把那一轮当成结束。现在直接执行：把要调用的工具写进 toolCalls（name 必须精确来自 tools），text 只写一两句进度；确实不需要工具时，text 必须是完整结论。'
 
 const SEND_HEADERS = {
   'Content-Type': 'application/json; charset=utf-8',
@@ -228,7 +229,7 @@ function runCli(prompt, { model, effort, timeoutMs = TIMEOUT_MS, images = [] } =
       '--setting-sources', 'user',
       '--strict-mcp-config',
       '--mcp-config', '{"mcpServers":{}}',
-      '--max-turns', '2',
+      '--max-turns', '6',
       '--no-session-persistence'
     ]
     if (model && model !== 'default' && model !== 'auto') args.push('--model', model)
@@ -384,6 +385,13 @@ function extractNativeCalls(text, tools) {
     push(heads[i].name, args)
   }
   return { text: stripMarkup(text), calls }
+}
+
+function looksUnfinished(text) {
+  const t = String(text || '').trim()
+  if (!t || t.length > 300) return false
+  if (/[？?]/.test(t)) return false
+  return /(我先|先|接下来|现在|正在|继续|然后|下面|马上)/.test(t)
 }
 
 function looksLikeEnvelope(text) {
@@ -604,6 +612,10 @@ async function handleChat(req, res, body) {
         && (hasNativeMarkup(attempt.rawText) || looksLikeEnvelope(attempt.rawText))) {
         log('retry: reply contained native tool markup')
         attempt = await runOnce(RETRY_NOTE)
+      }
+      for (let i = 0; i < 2 && !attempt.parsed.calls.length && looksUnfinished(attempt.parsed.text); i += 1) {
+        log('continue: reply looked like a plan without tool calls')
+        attempt = await runOnce(CONTINUE_NOTE)
       }
       result = attempt.parsed
       if (hasNativeMarkup(result.text)) result.text = stripMarkup(result.text)
